@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from pathlib import Path
 from typing import Callable, Optional
 
 from . import mqtt as M
-from .config import Printer, env_dry_run, is_readonly, state_dir
+from .config import Printer, backend, env_dry_run, is_readonly, pygmy_settings, state_dir
 from .jobs import Job, JobManager
 from .mqtt import PrinterConn, PrinterError
+from .pygmy_conn import AutoConn, PygmyClient, PygmyDown
 from .transfer import ftps_download, ftps_list, ftps_upload, inspect_3mf, safe_remote_name, slice_model
 
 ACTIVE = ("RUNNING", "PREPARE", "PAUSE", "SLICING", "INIT")
@@ -32,15 +34,33 @@ class Service:
         if name not in self.printers:
             raise PrinterError(f"unknown printer {name!r}; known: {sorted(self.printers)}")
         if name not in self._conns:
-            self._conns[name] = PrinterConn(self.printers[name], self._factory)
+            self._conns[name] = self._make_conn(name)
         return self._conns[name]
+
+    def _make_conn(self, name: str):
+        """BAMBU_BACKEND=mqtt: direct MQTT (old behaviour). auto (default): Pygmy when configured and
+        reachable, direct MQTT while the Pygmy server is absent. pygmy: Pygmy only."""
+        b = backend()
+        direct = lambda: PrinterConn(self.printers[name], self._factory)  # noqa: E731
+        ps = pygmy_settings() if b != "mqtt" else None
+        if ps is None:
+            if b == "pygmy":
+                raise PrinterError("BAMBU_BACKEND=pygmy but ~/.config/bambu_mcp/pygmy.json (url, token) is missing")
+            return direct()
+        if getattr(self, "_pygmy_client", None) is None:
+            self._pygmy_client = PygmyClient(*ps)
+        return AutoConn(name, self.printers[name], self._pygmy_client, direct, strict=(b == "pygmy"))
 
     def status(self, name: str) -> dict:
         c = self.conn(name)
         c.ensure()
         c.pushall()
         time.sleep(0.5)
-        return M.summarize(name, c.state(), c.age())
+        out = M.summarize(name, c.state(), c.age())
+        out["backend"] = getattr(c, "mode", "direct")
+        if getattr(c, "link", True) is False:
+            out["pygmy_link"] = False  # Pygmy is up but has no live session with this printer: data is the last known
+        return out
 
     def command(self, name: str, payload: dict, dry_run: Optional[bool]) -> dict:
         """The single gate for control commands: dry-run and readonly policy applied here."""
@@ -98,6 +118,12 @@ class Service:
         if problems:
             raise PrinterError("preflight refused: " + "; ".join(problems))
         job.check_cancel()
+        c = self.conn(name)
+        if getattr(c, "mode", "direct") == "pygmy":
+            try:
+                return self._relay_prepare(job, c, name, p, remote, trays)
+            except PygmyDown as e:  # the server vanished mid-job: carry on with direct MQTT/FTPS below
+                job.event("pygmy_down_fallback", error=str(e))
         if upload:
             job.set(phase="uploading", message=f"uploading {remote} ({info['size']} bytes) via FTPS",
                     snapshot=True)
@@ -125,6 +151,44 @@ class Service:
         if not watch:
             return {"started": True, "remote_file": remote}
         return self._watch(job, name, announce_start=True)
+
+    @staticmethod
+    def pygmy_name(remote: str) -> str:
+        """Pygmy only takes [\\w.-]{1,120}.gcode.3mf."""
+        return (re.sub(r"(\.gcode)?\.3mf$", "", remote, flags=re.I)[:100] or "job") + ".gcode.3mf"
+
+    def _relay_prepare(self, job: Job, c, name, path, remote, trays):
+        """Pygmy path: upload the sliced file, ask Pygmy to prepare the start (plate photo + confirm token).
+        The job ENDS here: the start itself needs the user's yes on the photo (confirm_print)."""
+        rn = self.pygmy_name(remote)
+        job.set(phase="uploading", message=f"uploading {rn} to Pygmy", snapshot=True)
+        prep = c.relay.upload_and_prepare(path, rn, trays)
+        job.check_cancel()
+        job.set(phase="awaiting_confirm", message="plate photo ready: show it to the user, then confirm_print",
+                snapshot=True)
+        job.event("awaiting_confirm", file_id=prep["file_id"])
+        return {"awaiting_confirm": True, "backend": "pygmy", **prep}
+
+    def prepare_pygmy_start(self, name: str, file_id: int, slot: Optional[str] = None) -> dict:
+        """(Re)issue the Pygmy start confirmation for a file already uploaded (token lives ~120 s)."""
+        c = self.conn(name)
+        if getattr(c, "mode", "direct") != "pygmy":
+            raise PrinterError("Pygmy is not reachable: prints start directly (print_3mf) in this mode")
+        c.ensure()
+        return c.relay.prepare(file_id, None, slot)
+
+    def confirm_start(self, name: str, token: str, watch: bool = True) -> dict:
+        if is_readonly(name):
+            raise PrinterError(f"{name} is marked read-only (BAMBU_MCP_READONLY); print refused")
+        c = self.conn(name)
+        if getattr(c, "mode", "direct") != "pygmy":
+            raise PrinterError("Pygmy is not reachable: there is no pending Pygmy start to confirm")
+        r = c.relay.confirm_start(token)
+        out = {"confirmed": True, "printer": name, "pygmy": {k: r[k] for k in ("action", "outcome", "detail") if k in r}}
+        if watch:
+            out["watch_job"] = self.mgr.submit("watch_print", name, {}, lambda j: self._watch(
+                j, name, announce_start=True)).summary()
+        return out
 
     def _watch(self, job: Job, name: str, announce_start: bool = False):
         c = self.conn(name)

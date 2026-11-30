@@ -14,7 +14,7 @@ from typing import Callable, Optional
 
 from .config import Printer, scrub
 
-ORCA_BIN = os.environ.get("BAMBU_ORCA_BIN", "~/projects/orca-pr12998/build/src/orca-slicer")
+ORCA_BIN = os.environ.get("BAMBU_ORCA_BIN", str(Path(__file__).resolve().parent.parent / "scripts" / "orca-slicer.sh"))
 
 
 def curl_bin() -> str:

@@ -34,7 +34,7 @@ Control: `pause`, `resume`, `stop` (confirm), `set_light`, `set_speed`, `send_gc
 - With `watch=true` the job follows the print to FINISH (done), FAILED (failed) or IDLE-after-run
   (done, "stopped"). `job_cancel` stops the server-side job only, not the physical print.
 - `slice_and_print` uses OrcaSlicer CLI (`BAMBU_ORCA_BIN`, default
-  `~/projects/orca-pr12998/build/src/orca-slicer`) with `machine_flat.json`, `process_flat.json`,
+  `scripts/orca-slicer.sh (wraps ~/orcacad-repro/app; override with BAMBU_ORCA_BIN / BAMBU_ORCA_APP)`) with `machine_flat.json`, `process_flat.json`,
   `filament_flat.json` from `profile_dir`; outputs go to `~/.local/state/bambu_mcp/slices/<job_id>/`.
 
 ## Persistence

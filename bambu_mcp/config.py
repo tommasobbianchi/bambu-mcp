@@ -95,3 +95,27 @@ def load_printers() -> dict[str, Printer]:
         out[key] = p
         _SECRETS.update({p.serial, p.code})
     return out
+
+
+# ---------------------------------------------------------------- Pygmy relay (see docs/PYGMY-RELAY-MAP.md)
+def backend() -> str:
+    """auto (default): Pygmy when configured and reachable, direct MQTT otherwise; pygmy: Pygmy only;
+    mqtt: direct MQTT only (the behaviour before the relay existed)."""
+    b = os.environ.get("BAMBU_BACKEND", "auto").strip().lower()
+    return b if b in ("auto", "pygmy", "mqtt") else "auto"
+
+
+def pygmy_settings() -> tuple[str, str] | None:
+    """(url, token) from env or ~/.config/bambu_mcp/pygmy.json (0600), else None = not configured."""
+    url, token = os.environ.get("PYGMY_URL", ""), os.environ.get("PYGMY_TOKEN", "")
+    f = config_dir() / "pygmy.json"
+    if (not url or not token) and f.is_file():
+        try:
+            d = json.loads(f.read_text())
+            url, token = url or d.get("url", ""), token or d.get("token", "")
+        except (OSError, ValueError):
+            return None
+    if not url or not token:
+        return None
+    _SECRETS.add(token)
+    return url.rstrip("/"), token

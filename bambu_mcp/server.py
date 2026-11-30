@@ -242,6 +242,23 @@ def job_cancel(job_id: str) -> dict:
     return svc().mgr.cancel(job_id)
 
 
+@tool
+def prepare_print(printer: str, file_id: int, slot: Optional[str] = None) -> dict:
+    """Pygmy only: (re)issue the start confirmation for a file already uploaded to Pygmy (file_id comes from a
+    print_3mf job result). Returns confirm_token (valid ~120 s), summary and photo_url of the plate. Show the
+    photo to the user; start only after an explicit yes with confirm_print."""
+    return svc().prepare_pygmy_start(printer, file_id, slot)
+
+
+@tool
+def confirm_print(printer: str, token: str, confirm: bool = False, watch: bool = True) -> dict:
+    """Pygmy only: START the print prepared by print_3mf / prepare_print. The user must have seen the plate
+    photo (the plate must be clear) and said yes: pass confirm=true only then. watch=true also starts a
+    watch job. Without Pygmy (direct mode) print_3mf starts the print by itself and this is not needed."""
+    _need(confirm, f"confirm_print starts a print on {printer}")
+    return svc().confirm_start(printer, token, watch)
+
+
 # ------------------------------------------------------------------ control commands
 @tool
 def pause(printer: str, dry_run: Optional[bool] = None) -> dict:
