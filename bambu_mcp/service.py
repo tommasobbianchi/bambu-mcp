@@ -190,6 +190,33 @@ class Service:
                 j, name, announce_start=True)).summary()
         return out
 
+    PLATES = ("Textured PEI Plate", "High Temp Plate", "Cool Plate", "Supertack Plate", "Engineering Plate",
+              "Textured Cool Plate")
+
+    def _pygmy_only(self, name: str, what: str):
+        if is_readonly(name):
+            raise PrinterError(f"{name} is marked read-only (BAMBU_MCP_READONLY); {what} refused")
+        c = self.conn(name)
+        if getattr(c, "mode", "direct") != "pygmy":
+            raise PrinterError(f"{what} needs Pygmy, which is not reachable right now")
+        c.ensure()
+        return c.relay
+
+    def set_plate(self, name: str, plate: str) -> dict:
+        """Tell Pygmy which build plate is mounted (Pygmy refuses a start whose file needs another one)."""
+        if plate not in self.PLATES:
+            raise PrinterError(f"plate must be one of {list(self.PLATES)}")
+        r = self._pygmy_only(name, "set_plate").set_plate(plate)
+        return {"printer": name, "plate_type": r.get("plate_type", plate), "outcome": r.get("outcome")}
+
+    def prepare_answer(self, name: str, code: str, action: int) -> dict:
+        """Prepare the answer to a printer prompt (a button of status.hms[].answers: id + label)."""
+        return self._pygmy_only(name, "prepare_answer").prepare_answer(code, action)
+
+    def confirm_answer(self, name: str, token: str) -> dict:
+        r = self._pygmy_only(name, "confirm_answer").confirm_answer(token)
+        return {"confirmed": True, "printer": name, "pygmy": {k: r[k] for k in ("action", "outcome", "detail") if k in r}}
+
     def _watch(self, job: Job, name: str, announce_start: bool = False):
         c = self.conn(name)
         c.ensure()

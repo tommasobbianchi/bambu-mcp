@@ -125,3 +125,32 @@ def test_prepare_picks_slot_from_single_tray():
     r = c.prepare(7, [4])
     assert r["confirm_token"] == "S" and r["slot"] == "B1"
     assert dict(c.c.calls[-1:])["prepare_print_start"]["slot"] == "B1"
+
+
+# ---- imported from Pygmy 8ba5a75: mounted plate and printer prompts
+def test_set_plate_and_answer_flow_use_pygmy_tools():
+    c = P.PygmyConn("p1s", None, FakeClient()); cl = c.c
+    c.set_plate("Textured PEI Plate")
+    tok = c.prepare_answer("0300_4000", 1)
+    c.confirm_answer("TOK")
+    names = [(t, a.get("plate") or a.get("action") or a.get("token")) for t, a in cl.calls]
+    assert names == [("set_plate", "Textured PEI Plate"), ("prepare_answer", 1), ("confirm_answer", "TOK")]
+    assert all(a["idempotency_key"].startswith("bmcp-") for t, a in cl.calls if t in ("set_plate", "confirm_answer"))
+    assert "idempotency_key" not in cl.calls[1][1] and tok["summary"] is None
+
+
+def test_plate_refusal_points_to_set_plate():
+    class Refuses(FakeClient):
+        def call(self, tool, args, timeout=30.0):
+            if tool == "prepare_print_start":
+                raise PrinterError('pygmy prepare_print_start: {"errore": "needs the Textured PEI Plate plate"}')
+            return super().call(tool, args, timeout)
+    c = P.PygmyConn("p1s", None, Refuses())
+    with pytest.raises(PrinterError, match="set_plate"):
+        c.prepare(7, None, "B1")
+
+
+def test_attention_answers_reach_status_hms():
+    st = {**STATUS, "attention": [{"code": "0300_4000", "description": "x", "answers": [{"id": 1, "label": "Ignore"}]}]}
+    s = M.summarize("p1s", P.to_raw(st), 1.0)
+    assert s["hms"][0]["answers"][0]["label"] == "Ignore"

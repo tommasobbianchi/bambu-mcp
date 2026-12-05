@@ -48,12 +48,17 @@ def safe_remote_name(name: str) -> str:
     return n if n.lower().endswith(".3mf") else n + ".3mf"
 
 
-def _run_cancellable(proc: subprocess.Popen, cancel, timeout: float) -> tuple[str, str]:
+def _run_cancellable(proc: subprocess.Popen, cancel, timeout: float, input: Optional[str] = None) -> tuple[str, str]:
     deadline = time.time() + timeout
+    first = True
     while True:
         try:
-            return proc.communicate(timeout=1.0)
+            # stdin data goes through communicate() (Python 3.14 raises ValueError if stdin was closed by hand);
+            # after a TimeoutExpired the retry must not pass it again.
+            out = proc.communicate(input if first else None, timeout=1.0)
+            return out
         except subprocess.TimeoutExpired:
+            first = False
             if cancel is not None and cancel.is_set():
                 proc.kill(); proc.communicate()
                 from .jobs import JobCancelled
@@ -73,9 +78,7 @@ def ftps_upload(printer: Printer, path: Path, remote_name: str, cancel=None,
            "-w", "%{http_code}"]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True)
-    assert proc.stdin
-    proc.stdin.write(cfg); proc.stdin.close()
-    out, err = _run_cancellable(proc, cancel, timeout + 10)
+    out, err = _run_cancellable(proc, cancel, timeout + 10, input=cfg)
     if proc.returncode != 0 or not out.strip().endswith("226"):
         raise RuntimeError(f"FTPS upload failed (curl rc={proc.returncode}, "
                            f"code={out.strip()[-3:]!r}): {scrub(err.strip())[:300]}")

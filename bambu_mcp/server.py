@@ -69,8 +69,8 @@ def _need(confirm: bool, what: str) -> None:
 
 def _trays(tray: int | list[int]) -> list[int]:
     t = [tray] if isinstance(tray, int) else list(tray)
-    if not t or any((not isinstance(x, int)) or not 0 <= x <= 15 for x in t):
-        raise PrinterError("tray must be an int 0-15 (ams_id*4 + slot_index; slot 3 of AMS 0 = 2) or a list")
+    if not t or any((not isinstance(x, int)) or not (0 <= x <= 15 or x == 254) for x in t):
+        raise PrinterError("tray must be an int 0-15 (ams_id*4 + slot_index; slot 3 of AMS 0 = 2), 254 (external spool) or a list")
     return t
 
 
@@ -257,6 +257,30 @@ def confirm_print(printer: str, token: str, confirm: bool = False, watch: bool =
     watch job. Without Pygmy (direct mode) print_3mf starts the print by itself and this is not needed."""
     _need(confirm, f"confirm_print starts a print on {printer}")
     return svc().confirm_start(printer, token, watch)
+
+
+@tool
+def set_plate(printer: str, plate: str) -> dict:
+    """Pygmy only: declare which build plate is mounted on the printer (Textured PEI Plate | High Temp Plate |
+    Cool Plate | Supertack Plate | Engineering Plate | Textured Cool Plate). Pygmy refuses to start a file sliced
+    for a different plate, and the printer does not report it. Ask the user which plate is on the bed."""
+    return svc().set_plate(printer, plate)
+
+
+@tool
+def prepare_answer(printer: str, code: str, action: int) -> dict:
+    """Pygmy only: prepare the answer to a message the printer is showing (an entry of printer_status hms[]:
+    code, description and answers[] = id + label, e.g. 'Ignore warning and continue'). Returns confirm_token
+    (valid ~120 s) and a summary. Safety messages need the user's explicit yes before confirm_answer."""
+    return svc().prepare_answer(printer, code, action)
+
+
+@tool
+def confirm_answer(printer: str, token: str, confirm: bool = False) -> dict:
+    """Pygmy only: send the answer prepared by prepare_answer, after the user's yes (confirm=true).
+    Refused by Pygmy if the printer no longer asks."""
+    _need(confirm, f"confirm_answer answers a prompt on {printer}")
+    return svc().confirm_answer(printer, token)
 
 
 # ------------------------------------------------------------------ control commands

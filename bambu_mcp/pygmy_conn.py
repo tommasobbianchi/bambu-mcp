@@ -125,7 +125,8 @@ def to_raw(s: dict) -> dict:
           "nozzle_temper": t.get("nozzle"), "nozzle_target_temper": t.get("nozzle_target"),
           "bed_temper": t.get("bed"), "bed_target_temper": t.get("bed_target"),
           "print_error": s.get("print_error"), "stg_cur": s.get("stage"),
-          "hms": list(s.get("attention") or []), "ams_status": s.get("ams_status")}
+          "hms": list(s.get("attention") or []), "ams_status": s.get("ams_status"),
+          "_pygmy_fans": s.get("fans")}
     units: dict[int, dict] = {}
     for tr in s.get("ams") or []:
         idx = tr.get("index")
@@ -140,6 +141,9 @@ def to_raw(s: dict) -> dict:
         if len(name) == 1 and name.isalpha() and (ord(name.upper()) - 65) in units:
             units[ord(name.upper()) - 65].update(humidity=u.get("humidity"), temp=u.get("temp"))
     pr["ams"] = {"ams": [units[k] for k in sorted(units)]}
+    ext = s.get("external_spool") or {}
+    if ext.get("state"):  # the spool on the back of the printer; tray 254 in the Bambu protocol
+        pr["vt_tray"] = {"tray_type": ext.get("state"), "tray_color": str(ext.get("color") or "").lstrip("#")}
     return {"print": pr}
 
 
@@ -222,6 +226,8 @@ class PygmyConn:
 
     # ---- print start (two-step, confirmed by the user on the plate photo)
     def slot_for(self, trays: Optional[list[int]]) -> Optional[str]:
+        if trays == [254]:
+            return "external"
         if trays and len(trays) == 1:
             for tr in self._status.get("ams") or []:
                 if tr.get("index") == trays[0]:
@@ -237,7 +243,12 @@ class PygmyConn:
         slot = slot or self.slot_for(trays)
         if slot:
             args["slot"] = slot
-        r = self.c.call("prepare_print_start", args, timeout=60)
+        try:
+            r = self.c.call("prepare_print_start", args, timeout=60)
+        except PrinterError as e:
+            if "plate" in str(e).lower() or "piatto" in str(e).lower():
+                raise PrinterError(f"{e} -- declare the plate that is mounted with set_plate(printer, plate)") from e
+            raise
         return {"file_id": int(file_id), "confirm_token": r.get("confirm_token"),
                 "expires_in_s": r.get("expires_in_s"), "summary": r.get("summary"),
                 "photo_url": r.get("photo_url"), "slot": slot}
@@ -245,6 +256,17 @@ class PygmyConn:
     def confirm_start(self, token: str) -> dict:
         return self.c.call("confirm_print_start", {"printer": self.alias, "token": token,
                                                    "idempotency_key": self._key()}, timeout=90)
+
+    def set_plate(self, plate: str) -> dict:
+        return self.c.call("set_plate", {"printer": self.alias, "plate": plate, "idempotency_key": self._key()})
+
+    def prepare_answer(self, code: str, action: int) -> dict:
+        r = self.c.call("prepare_answer", {"printer": self.alias, "code": code, "action": int(action)})
+        return {"confirm_token": r.get("confirm_token"), "expires_in_s": r.get("expires_in_s"),
+                "summary": r.get("summary")}
+
+    def confirm_answer(self, token: str) -> dict:
+        return self.c.call("confirm_answer", {"printer": self.alias, "token": token, "idempotency_key": self._key()})
 
 
 def _log(msg: str) -> None:
